@@ -26,6 +26,7 @@ import { recordDiagnostic } from '@/lib/kanban/board-diagnostics';
 import { filterWorkspaceCards, getProjectOptions, isClosedCard, resolveInitialWorkspaceView, type WorkspaceView } from '@/components/kanban/view-model';
 import { parseBoardUrlState } from '@/components/kanban/board-url-state';
 import { UNKNOWN, filterCards, getActivity, getDecisions, getFilterOptions, getReleases, getSessions, safeExternalUrl, taskFacts, type KonturSession } from './kontur-model';
+import { LIVE_SESSION_LABELS, failedSessionObservation, mergeSessionObservation, sessionObservation, sessionObservationMatches, type SessionObservation } from './session-observation';
 import { KonturCalendar, formatStamp, moscowDay } from './kontur-calendar';
 import { TaskReferenceLinks } from '@/components/kanban/task-reference-links';
 import { legacyCardReferences, legacyReferenceLabel } from '@/lib/kanban/legacy-card-references';
@@ -63,37 +64,6 @@ const SESSION_FILTERS = [
   ['all', 'Все записи'], ['running', 'Активные'], ['waiting', 'Ожидают'],
   ['stalled', 'Зависшие'], ['unknown', 'Неизвестно'], ['stopped', 'Остановлены'], ['result', 'С результатом'],
 ] as const;
-const LIVE_SESSION_LABELS = { running: 'В работе', waiting: 'Ожидает', idle: 'Нет активного хода', stopped: 'Остановлена', error: 'Ошибка', unknown: UNKNOWN } as const;
-type LiveSessionState = keyof typeof LIVE_SESSION_LABELS;
-type SessionObservation = {
-  cardVersion: number;
-  sessionId: string | null;
-  state: LiveSessionState;
-  source: 'agent-herder:agent_info' | null;
-  checkedAt: string | null;
-  lastActivityAt: string | null;
-  reason: string | null;
-};
-
-function observationDate(value: unknown): value is string {
-  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value));
-}
-
-function sessionObservation(value: unknown, session: KonturSession): SessionObservation | null {
-  if (!value || typeof value !== 'object') return null;
-  const data = value as Record<string, unknown>;
-  const expectedId = session.sessionId === UNKNOWN ? null : session.sessionId;
-  if (data.cardId !== session.cardId || data.operationId !== session.operationId || data.sessionId !== expectedId
-    || !Number.isSafeInteger(data.cardVersion) || Number(data.cardVersion) < 0
-    || typeof data.state !== 'string' || !Object.hasOwn(LIVE_SESSION_LABELS, data.state)) return null;
-  const source = data.source === 'agent-herder:agent_info' ? data.source : null;
-  const checkedAt = observationDate(data.checkedAt) ? data.checkedAt : null;
-  if (data.state !== 'unknown' && (!source || !checkedAt)) return null;
-  return { cardVersion: Number(data.cardVersion), sessionId: expectedId, state: data.state as LiveSessionState,
-    source, checkedAt, lastActivityAt: observationDate(data.lastActivityAt) ? data.lastActivityAt : null,
-    reason: typeof data.reason === 'string' ? data.reason.slice(0, 1000) : null };
-}
-
 function parseSessionFilter(value: string | null): SessionFilter | undefined {
   if (value === 'active') return 'running';
   if (value === 'stuck') return 'stalled';
@@ -400,6 +370,22 @@ export function KonturBoard() {
     const parent = cardsById.get(session.cardId);
     return { ...session, owner: parent ? taskFacts(parent).owner : UNKNOWN, priority: parent?.priority ?? UNKNOWN };
   }), [filteredCards, server, cardsById]);
+  // Request reconciliation follows all currently authorized cards, not view filters.
+  const sessionTargets = useMemo(() => new Map(getSessions(cards).map(session => [session.id, session])), [cards]);
+  const sessionTargetsRef = useRef(sessionTargets);
+  useEffect(() => {
+    sessionTargetsRef.current = sessionTargets;
+    setSessionObservations(previous => {
+      const removed = Object.keys(previous).filter(id => {
+        const target = sessionTargets.get(id);
+        return !target || !sessionObservationMatches(previous[id], target);
+      });
+      if (!removed.length) return previous;
+      const next = { ...previous };
+      for (const id of removed) delete next[id];
+      return next;
+    });
+  }, [sessionTargets]);
   const serverOptions = useMemo(() => [...new Set([...filterOptions.servers, ...getSessions(scopedCards).map(session => session.machine)])].sort((a, b) => a.localeCompare(b, 'ru', { numeric: true })), [filterOptions.servers, scopedCards]);
   const activity = useMemo(() => getActivity(filteredCards), [filteredCards]);
   const decisions = useMemo(() => getDecisions(filteredCards), [filteredCards]);
@@ -434,10 +420,12 @@ export function KonturBoard() {
     setCheckingSessions(previous => new Set(previous).add(session.id));
     const timeout = setTimeout(() => controller.abort(), 25_000);
     let observation: SessionObservation;
+    let responseStatus: number | undefined;
     try {
       const response = await fetch(`/api/kanban/cards/${encodeURIComponent(session.cardId)}/execution?session=status&operationId=${encodeURIComponent(session.operationId)}`, {
         method: 'GET', credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
       });
+      responseStatus = response.status;
       const data: unknown = response.headers.get('content-type')?.toLowerCase().includes('application/json') ? await response.json().catch(() => null) : null;
       const checked = sessionObservation(data, session);
       if (!response.ok || !checked) {
@@ -448,13 +436,19 @@ export function KonturBoard() {
       }
       observation = checked;
     } catch (failure) {
-      observation = { cardVersion: session.cardVersion, sessionId: session.sessionId === UNKNOWN ? null : session.sessionId,
-        state: 'unknown', source: null, checkedAt: null, lastActivityAt: null,
-        reason: controller.signal.aborted ? 'Проверка не завершилась за 25 секунд. Состояние неизвестно.' : failure instanceof Error ? failure.message : 'Проверка не удалась. Состояние неизвестно.' };
+      observation = failedSessionObservation(session, controller.signal.aborted
+        ? 'Проверка не завершилась за 25 секунд. Состояние неизвестно.'
+        : failure instanceof Error ? failure.message : 'Проверка не удалась. Состояние неизвестно.');
     } finally { clearTimeout(timeout); }
     if (sessionRequests.current.get(session.id) !== controller) return;
     sessionRequests.current.delete(session.id);
-    setSessionObservations(previous => ({ ...previous, [session.id]: observation }));
+    setSessionObservations(previous => {
+      const merged = mergeSessionObservation(previous[session.id], observation, sessionTargetsRef.current.get(session.id), responseStatus);
+      const next = { ...previous };
+      if (merged) next[session.id] = merged;
+      else delete next[session.id];
+      return next;
+    });
     setCheckingSessions(previous => { const next = new Set(previous); next.delete(session.id); return next; });
   };
   const openCard = (card: KanbanCard) => setSelectedCardId(card.id);
@@ -523,7 +517,7 @@ export function KonturBoard() {
   const observedSessionState = (session: KonturSession) => {
     const observation = sessionObservations[session.id];
     if (!observation) return session.state;
-    if (observation.cardVersion !== session.cardVersion || observation.sessionId !== (session.sessionId === UNKNOWN ? null : session.sessionId)) return 'unknown';
+    if (!sessionObservationMatches(observation, session)) return 'unknown';
     return observation.state;
   };
   const visibleSessions = sessions.filter(session => sessionFilter === 'all'
@@ -636,8 +630,9 @@ export function KonturBoard() {
           <div className="k-notice"><CircleHelp size={17} /><p>Показаны сессии, связанные с карточками. Вкладки используют последнюю проверку, а до неё сохранённую запись. Это не непрерывный мониторинг. Давность записи не означает зависание.</p></div>
           <div className="k-session-grid">{visibleSessions.map(session => {
             const observation = sessionObservations[session.id];
-            const changed = Boolean(observation && (observation.cardVersion !== session.cardVersion || observation.sessionId !== (session.sessionId === UNKNOWN ? null : session.sessionId)));
+            const changed = Boolean(observation && !sessionObservationMatches(observation, session));
             const liveState = changed ? 'unknown' : observation?.state ?? 'unknown';
+            const lastConfirmed = !changed && liveState === 'unknown' ? observation?.lastConfirmed : null;
             const checking = checkingSessions.has(session.id);
             return <article className="k-panel k-session-card" key={session.id}>
               <div className="k-session-head"><ProjectMark project={session.project} /><span className="k-session-state" data-state={session.state}><i />{session.stateLabel}</span></div>
@@ -647,11 +642,13 @@ export function KonturBoard() {
               <dl className="k-session-ids">
                 <div><dt>Сессия</dt><dd>{session.sessionId}</dd></div>
                 <div><dt>По проверке</dt><dd className={`k-session-observed${liveState === 'unknown' ? ' k-unknown' : ''}`} data-state={liveState}>{LIVE_SESSION_LABELS[liveState]}</dd></div>
-                <div><dt>Проверено</dt><dd>{observation?.checkedAt ? formatStamp(observation.checkedAt) : UNKNOWN}</dd></div>
-                {observation?.lastActivityAt && <div><dt>Последняя активность</dt><dd>{formatStamp(observation.lastActivityAt)}</dd></div>}
+                <div><dt>Проверено</dt><dd>{!changed && observation?.checkedAt ? formatStamp(observation.checkedAt) : UNKNOWN}</dd></div>
+                {!changed && observation?.lastActivityAt && <div><dt>Последняя активность</dt><dd>{formatStamp(observation.lastActivityAt)}</dd></div>}
+                {lastConfirmed && <div><dt>Последнее подтверждение</dt><dd>{LIVE_SESSION_LABELS[lastConfirmed.state]} · {formatStamp(lastConfirmed.checkedAt)}</dd></div>}
               </dl>
               <p className="k-session-time"><Clock3 size={12} />Сохранённая запись от {formatStamp(session.updatedAt)}</p>
-              {observation?.source && <p className="k-session-source">Источник проверки: Agent Herder</p>}
+              {!changed && observation?.source && <p className="k-session-source">Источник проверки: Agent Herder</p>}
+              {lastConfirmed && <p className="k-session-source">Источник последнего подтверждения: Agent Herder. Это прошлое наблюдение; текущее состояние неизвестно.</p>}
               {changed ? <p className="k-session-check-note">После проверки карточка изменилась. Проверь состояние ещё раз.</p> : observation?.reason ? <p className="k-session-check-note">{observation.reason}</p> : !observation && <p className="k-session-source">Текущее состояние ещё не проверено.</p>}
               <div className="k-session-actions">
                 <button type="button" className="k-button k-button-small" onClick={() => { const card = cardsById.get(session.cardId); if (card) openCard(card); }}>Открыть задачу<ArrowRight size={13} /></button>
