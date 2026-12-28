@@ -1,5 +1,7 @@
 'use client';
 
+import { formatDueAt } from '@/lib/kanban/due-at';
+
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Circle, Target } from 'lucide-react';
 import { Badge } from '../ui/badge';
@@ -34,8 +36,7 @@ function planningStatusLabel(column: KanbanColumn): string {
 }
 
 function dueDateLabel(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('ru-RU');
+  return formatDueAt(value, { day: '2-digit', month: '2-digit', year: 'numeric' }) ?? value;
 }
 
 interface CardListProps {
@@ -65,7 +66,7 @@ export function PlanningCardList({ cards, roles = [], onOpen, empty }: CardListP
           <div className="flex shrink-0 flex-col items-end gap-1">
             <Badge variant="outline" className="text-[10px]">{planningStatusLabel(card.column)}</Badge>
             {(card.urgent || card.priority === 'critical') && <Badge variant="destructive" className="text-[10px]">Срочно</Badge>}
-            {card.dueAt && <span className="text-[10px] text-muted-foreground">Срок: {dueDateLabel(card.dueAt)}</span>}
+            {card.dueAt && <span className="text-[10px] text-muted-foreground">Дедлайн: {dueDateLabel(card.dueAt)}</span>}
           </div>
         </article>
       ))}

@@ -1,5 +1,7 @@
 'use client';
 
+import { dueAtTimestamp } from '@/lib/kanban/due-at';
+
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { useTheme } from 'next-themes';
 import {
@@ -45,8 +47,8 @@ const NAV = [
   { id: 'qa', label: 'QA', icon: ShieldCheck, description: 'Только явно помеченные тестовые карточки.' },
   { id: 'catalog', label: 'Проекты и команды', icon: FolderKanban, description: 'Доступные проекты, команды и подтверждённые связи между ними.' },
   { id: 'kanban', label: 'Kanban', icon: Columns3, description: 'Задачи по состояниям. Владелец может закрыть задачу без проверки.' },
-  { id: 'list', label: 'Список задач', icon: ListChecks, description: 'Вся работа, исполнители и сроки в одном списке.' },
-  { id: 'calendar', label: 'Календарь', icon: CalendarDays, description: 'Сроки задач и связь с календарём Keeper.' },
+  { id: 'list', label: 'Список задач', icon: ListChecks, description: 'Вся работа, исполнители и даты готовности в одном списке.' },
+  { id: 'calendar', label: 'Календарь', icon: CalendarDays, description: 'Даты готовности, планы начала и связь с календарём Keeper.' },
   { id: 'sessions', label: 'Сессии агентов', icon: Radio, description: 'Сохранённые запуски и продолжения, связанные с задачами.' },
   { id: 'blockers', label: 'Блокеры и ошибки', icon: TriangleAlert, description: 'Что мешает продолжению и где нужен следующий шаг.' },
   { id: 'releases', label: 'PR и выкладки', icon: GitPullRequest, description: 'Ссылки на изменения из доказательств выполнения задач.' },
@@ -130,7 +132,7 @@ function attentionOrder(a: KanbanCard, b: KanbanCard) {
   return Number(b.column === 'review' || b.needsReview) - Number(a.column === 'review' || a.needsReview)
     || Number(hasBlocker(b)) - Number(hasBlocker(a))
     || (PRIORITY_ORDER[a.priority] ?? 4) - (PRIORITY_ORDER[b.priority] ?? 4)
-    || (Date.parse(a.dueAt ?? '') || Infinity) - (Date.parse(b.dueAt ?? '') || Infinity)
+    || (dueAtTimestamp(a.dueAt) || Infinity) - (dueAtTimestamp(b.dueAt) || Infinity)
     || a.order - b.order;
 }
 function Empty({ title, children, clear }: { title: string; children: ReactNode; clear?: () => void }) {
@@ -187,7 +189,7 @@ function TaskCard({ card, projectInfo, onOpen, onCopy, onDragStart, onDragEnd, b
   onDragStart?: (event: DragEvent<HTMLElement>, card: KanbanCard) => void; onDragEnd?: () => void; busy?: boolean;
 }) {
   const facts = taskFacts(card);
-  const overdue = !isClosedCard(card) && card.dueAt && Date.parse(card.dueAt) < Date.now();
+  const overdue = !isClosedCard(card) && card.dueAt && dueAtTimestamp(card.dueAt) < Date.now();
   return <article className={`k-task-card${busy ? ' is-saving' : ''}`} draggable={Boolean(onDragStart) && !busy} onDragStart={event => onDragStart?.(event, card)} onDragEnd={onDragEnd}>
     <div className="k-task-top"><span className="k-project-label"><ProjectMark project={facts.project} small />{facts.project}</span><PriorityBadge priority={card.priority} /></div>
     <p className="k-task-team"><Users size={11} /><span>Команды проекта: {projectTeamLabel(projectInfo)}</span></p>
@@ -196,7 +198,7 @@ function TaskCard({ card, projectInfo, onOpen, onCopy, onDragStart, onDragEnd, b
     <p className="k-task-next"><span>Следующий шаг</span>{facts.nextStep}</p>
     {hasBlocker(card) && <div className="k-card-blocker"><TriangleAlert size={12} /><span>{facts.blocker}</span></div>}
     <div className="k-task-meta"><span><UserRound size={12} />{facts.owner}</span><span><Server size={12} />{facts.machine}</span></div>
-    <div className="k-task-bottom"><span className={overdue ? 'k-overdue' : ''}><CalendarDays size={12} />{card.dueAt ? formatStamp(card.dueAt, true) : 'Срок неизвестен'}</span><span title={`Версия ${card.version}`}>v{card.version}</span></div>
+    <div className="k-task-bottom"><span className={overdue ? 'k-overdue' : ''}><CalendarDays size={12} />{card.dueAt ? formatStamp(card.dueAt, true) : 'Дата готовности неизвестна'}</span><span title={`Версия ${card.version}`}>v{card.version}</span></div>
     <details className="k-task-context"><summary>Контекст и доказательства<ChevronDown size={13} /></summary><CardFacts card={card} projectInfo={projectInfo} onCopy={onCopy} /></details>
   </article>;
 }
@@ -517,7 +519,7 @@ export function KonturBoard() {
   const toggleRow = (id: string) => setExpandedRows(previous => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const listCards = [...filteredCards].sort((a, b) => listSort === 'updated'
     ? (Date.parse(b.updated) || 0) - (Date.parse(a.updated) || 0)
-    : listSort === 'due' ? (Date.parse(a.dueAt ?? '') || Infinity) - (Date.parse(b.dueAt ?? '') || Infinity) || attentionOrder(a, b) : attentionOrder(a, b));
+    : listSort === 'due' ? (dueAtTimestamp(a.dueAt) || Infinity) - (dueAtTimestamp(b.dueAt) || Infinity) || attentionOrder(a, b) : attentionOrder(a, b));
   const observedSessionState = (session: KonturSession) => {
     const observation = sessionObservations[session.id];
     if (!observation) return session.state;
@@ -622,7 +624,7 @@ export function KonturBoard() {
           return <section key={column.id} className={`k-kanban-column${dropColumn === column.id ? ' is-drop-target' : ''}`} aria-label={`${column.title}: ${columnCards.length}`} onDragOver={event => { if (dragId) { event.preventDefault(); setDropColumn(column.id); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropColumn(null); }} onDrop={event => void dropTask(event, column.id)}><div className="k-column-head"><span className="k-column-dot" data-status={column.id} /><h2>{column.title}</h2><span>{columnCards.length}</span>{!['done', 'archived'].includes(column.id) && <button type="button" className="k-icon-button" aria-label={`Добавить задачу: ${column.title}`} onClick={() => newTask(column.id)}><Plus size={14} /></button>}</div><div className="k-column-body">{columnCards.slice(0, limit).map(card => <TaskCard key={card.id} card={card} projectInfo={projectsByName.get(taskFacts(card).project)} onOpen={openCard} onCopy={copy} onDragStart={startDrag} onDragEnd={endDrag} busy={movingId === card.id} />)}{!columnCards.length && <div className="k-column-empty">{column.id === 'done' ? <ShieldCheck size={22} /> : <Plus size={18} />}<p>{column.id === 'done' ? 'Здесь будут задачи с завершённой проверкой' : 'Задач в этом состоянии нет'}</p></div>}{columnCards.length > limit && <button type="button" className="k-load-more" onClick={() => setColumnLimit(value => ({ ...value, [column.id]: limit + 15 }))}>Ещё {columnCards.length - limit} задач</button>}</div></section>;
         })}</div><p className="k-section-note"><ShieldCheck size={14} />Карточки можно перетаскивать. Для завершения откроется ручная проверка. С клавиатуры меняй состояние в карточке.</p></section>}
 
-        {ready && screen === 'list' && <section><div className="k-section-toolbar"><h2 className="k-section-title">Задачи<span className="k-count">{listCards.length}</span></h2><label className="k-select k-sort"><ArrowDownUp size={14} /><select value={listSort} aria-label="Сортировка списка" onChange={event => setListSort(event.target.value as typeof listSort)}><option value="priority">По вниманию и приоритету</option><option value="updated">По последнему изменению</option><option value="due">По сроку</option></select><ChevronDown size={12} /></label></div><div className="k-panel k-task-table-wrap">{listCards.length ? <table className="k-task-table"><thead><tr><th aria-label="Проверка" /><th>Задача</th><th>Состояние</th><th>Владелец / машина</th><th>Приоритет</th><th>Срок · МСК</th><th aria-label="Контекст" /></tr></thead><tbody>{listCards.slice(0, listLimit).map(card => {
+        {ready && screen === 'list' && <section><div className="k-section-toolbar"><h2 className="k-section-title">Задачи<span className="k-count">{listCards.length}</span></h2><label className="k-select k-sort"><ArrowDownUp size={14} /><select value={listSort} aria-label="Сортировка списка" onChange={event => setListSort(event.target.value as typeof listSort)}><option value="priority">По вниманию и приоритету</option><option value="updated">По последнему изменению</option><option value="due">По дате готовности</option></select><ChevronDown size={12} /></label></div><div className="k-panel k-task-table-wrap">{listCards.length ? <table className="k-task-table"><thead><tr><th aria-label="Проверка" /><th>Задача</th><th>Состояние</th><th>Владелец / машина</th><th>Приоритет</th><th>Дедлайн · МСК</th><th aria-label="Контекст" /></tr></thead><tbody>{listCards.slice(0, listLimit).map(card => {
           const facts = taskFacts(card); const expanded = expandedRows.has(card.id);
           return <Fragment key={card.id}><tr><td><button type="button" className={`k-review-open${hasAcceptedReview(card) ? ' is-verified' : ''}`} aria-label={`Открыть результат и проверку: ${card.title}`} title={hasAcceptedReview(card) ? 'Сохранено решение о приёмке' : 'Открыть результат и проверку'} onClick={() => openCard(card)}>{hasAcceptedReview(card) ? <CheckCheck size={17} /> : card.column === 'done' ? <Check size={17} /> : <Circle size={17} />}</button></td><td><button type="button" className="k-table-title" onClick={() => openCard(card)}><small><ProjectMark project={facts.project} small />{facts.project}</small><strong>{card.title}</strong><span>{facts.nextStep}</span></button></td><td><StatusBadge status={card.column} /></td><td><span className="k-table-person">{facts.owner}</span><small className="k-table-machine"><Server size={11} />{facts.machine}</small></td><td><PriorityBadge priority={card.priority} /></td><td className="k-table-date">{card.dueAt ? formatStamp(card.dueAt) : UNKNOWN}</td><td><button type="button" className="k-icon-button" aria-expanded={expanded} aria-label={`${expanded ? 'Свернуть' : 'Показать'} контекст: ${card.title}`} onClick={() => toggleRow(card.id)}><ChevronDown size={15} className={expanded ? 'k-rotate' : ''} /></button></td></tr>{expanded && <tr className="k-table-detail"><td colSpan={7}><CardFacts card={card} projectInfo={projectsByName.get(facts.project)} onCopy={copy} /></td></tr>}</Fragment>;
         })}</tbody></table> : <Empty title="Задачи не найдены" clear={hasFilters ? clearFilters : undefined}>Измени фильтры или создай новую задачу.</Empty>}{listCards.length > listLimit && <button type="button" className="k-load-more" onClick={() => setListLimit(value => value + 60)}>Показать ещё · осталось {listCards.length - listLimit}</button>}</div><p className="k-section-note"><ShieldCheck size={14} />Владелец может закрыть карточку без проверки. Доказательства и приёмка работы AI сохраняются отдельно.</p></section>}

@@ -1,5 +1,7 @@
 'use client';
 
+import { formatDueAt } from '@/lib/kanban/due-at';
+
 import {ExecutionStatusReads,automaticExecutionSyncAllowed} from '@/lib/kanban/execution-status-reads';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, CircleHelp, Clock3, Pencil, Play, UserRoundCheck } from 'lucide-react';
@@ -923,7 +925,7 @@ export function IntegratorTaskDashboard({ cards, onOpen, onRefresh, canAssignRev
 
                   <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
                     {nextStep && <p><span className="text-muted-foreground">Следующий шаг:</span> {nextStep}</p>}
-                    {card.dueAt && <p><span className="text-muted-foreground">Срок задачи:</span> {formatDate(card.dueAt)}</p>}
+                    {card.dueAt && <p><span className="text-muted-foreground">Дедлайн:</span> {formatDate(card.dueAt)}</p>}
                     {sourceUrl && <a className="inline-flex items-center gap-1 underline" href={sourceUrl} target="_blank" rel="noreferrer">Источник <ArrowUpRight aria-hidden className="h-3.5 w-3.5" /></a>}
                     {(card.resultHistory?.length ?? 0) > 0 && <button type="button" className="underline" onClick={() => onOpen(card)}>Результат и история проверки</button>}
                   </div>
@@ -942,6 +944,5 @@ function Summary({ label, value }: { label: string; value: number }) {
 }
 
 function formatDate(value: string) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('ru-RU');
+  return formatDueAt(value, { day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) ?? value;
 }

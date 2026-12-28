@@ -64,7 +64,7 @@ describe('CardCalendarSection (honest states, no invented connection)', () => {
       <CardCalendarSection {...base} dueAtUnsaved status={{ enabled: true, connected: false }} />,
     );
     expect(html).toContain('не сохранена');
-    expect(html).toContain('сохранённый срок');
+    expect(html).toContain('сохранённая дата');
     const savedHtml = renderToStaticMarkup(
       <CardCalendarSection {...base} status={{ enabled: true, connected: false }} />,
     );
@@ -79,4 +79,12 @@ describe('CardCalendarSection (honest states, no invented connection)', () => {
     expect(html.toLowerCase()).not.toContain('kpr_');
     expect(html.toLowerCase()).not.toContain('bearer');
   });
+});
+
+test('date-only deadlines request a time before creating a timed Keeper event', () => {
+  const html = renderToStaticMarkup(
+    <CardCalendarSection {...base} dueAt="2030-01-02" status={{ enabled: true, connected: true }} />,
+  );
+  expect(html).toMatch(/<button[^>]*\sdisabled=""/);
+  expect(html).toContain('укажите время');
 });
