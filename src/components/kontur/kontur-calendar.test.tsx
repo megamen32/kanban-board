@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KanbanCard } from '@/lib/kanban/types';
 import { KonturCalendar } from './kontur-calendar';
+import type { CalendarFeed, CalendarUrlState } from './kontur-calendar-view';
 
 const NOW = new Date('2026-11-07T12:00:00Z');
 function card(id: string, values: Partial<KanbanCard> = {}): KanbanCard {
@@ -13,6 +14,8 @@ function card(id: string, values: Partial<KanbanCard> = {}): KanbanCard {
   };
 }
 const render = (cards: KanbanCard[]) => renderToStaticMarkup(React.createElement(KonturCalendar, { cards, onOpen: () => undefined }));
+const renderView = (cards: KanbanCard[], initialView: CalendarUrlState, initialFeed: CalendarFeed) =>
+  renderToStaticMarkup(React.createElement(KonturCalendar, { cards, onOpen: () => undefined, initialView, initialFeed }));
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -78,10 +81,41 @@ describe('calendar actionable empty states', () => {
 
   it('keeps Keeper scope explicit and does not invent an external calendar connection', () => {
     const html = render([card('no-date')]);
-    expect(html).toContain('события из Keeper сюда автоматически не загружаются');
+    expect(html).toContain('События календаря Keeper загружаются');
     expect(html).toContain('Москва, UTC+3');
     expect(html).not.toContain('href=');
     expect(html).not.toContain('Синхронизировано');
+    const disconnected = renderView([card('no-date')], { mode: 'month', day: null }, { state: 'not_connected', events: [] });
+    expect(disconnected).toContain('Календарь Keeper не подключён');
+  });
+
+  it('opens the shared week address and shows read-only connected events beside tasks', () => {
+    const html = renderView(
+      [card('week-task', { dueAt: '2026-11-04T09:00:00Z' })],
+      { mode: 'week', day: '2026-11-04' },
+      { state: 'connected', events: [
+        { id: 'ev', title: 'Синтетическая встреча', startTime: '2026-11-05T07:00:00.000Z', endTime: '2026-11-05T08:00:00.000Z', isAllDay: false },
+      ] },
+    );
+    expect(html).toMatch(/aria-pressed="true"[^>]*>(<svg.*?<\/svg>)?Неделя/);
+    expect(html).toMatch(/2 нояб.* 8 нояб.* 2026/);
+    expect(html).toContain('class="k-panel k-calendar-week"');
+    expect(html.match(/<section class="k-week-day/g)).toHaveLength(7);
+    expect(html).toContain('Открыть задачу: Синтетическая задача week-task');
+    expect(html).toContain('Синтетическая встреча');
+    expect(html).toContain('10:00–11:00');
+    expect(html).toContain('События календаря Keeper показаны только для чтения');
+    expect(html).toMatch(/<div class="k-calendar-external"[^>]*>.*?Синтетическая встреча/);
+  });
+
+  it('marks connected events in the month grid and in the selected day', () => {
+    const html = renderView([], { mode: 'month', day: '2026-11-05' }, { state: 'connected', events: [
+      { id: 'all', title: 'Синтетический выходной', startTime: '2026-11-05T00:00:00.000Z', endTime: '2026-11-06T00:00:00.000Z', isAllDay: true },
+    ] });
+    expect(html).toContain('ноябрь 2026');
+    expect(html).toContain('Событий календаря: 1');
+    expect(html).toContain('Синтетический выходной');
+    expect(html).toContain('весь день');
   });
 
   it('represents an empty filtered board without synthetic task entries', () => {
