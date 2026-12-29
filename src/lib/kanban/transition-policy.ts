@@ -14,6 +14,8 @@ export type TransitionOrigin = 'human-ui' | 'automation' | 'mcp';
 
 export interface TransitionContext {
   origin: TransitionOrigin;
+  /** Verified native user command; supplied only by the signed native route. */
+  nativeUserCommand?: { userId: string; operationId: string; expectedVersion: number };
   actor: string;
   /** True only for a new-card request; existing-card changes remain protected. */
   isCreation?: boolean;
@@ -244,6 +246,23 @@ export function validateTransition(
       completionEvidence: appendEvidence(before.completionEvidence, undefined, {
         type: 'internal_team_completion', actor: context.internalTeamAuthorization!.actor, origin: 'mcp',
         evidence: context.internalTeamAuthorization!.evidence, result: requested.completionEvidence,
+      }),
+    } };
+  }
+
+  // Native completion is an actual user's status-only command, not a UI click
+  // or machine-verifiable result. Review-state exceptions remain exactly those
+  // already granted to the existing owner-completion policy above.
+  if (context.origin === 'mcp' && context.nativeUserCommand
+    && context.actor === before.owner && Object.keys(requested).length === 1
+    && requested.column === 'done'
+    && (exactOwnerCompletion || (!waitingForHumanReview && !(before.requiresApprovalFrom ?? []).length))) {
+    return { kind: 'accepted', patch: {
+      ...patch, completedBy: context.actor, completedAt: new Date().toISOString(),
+      needsReview: false, requiresApprovalFrom: [],
+      completionEvidence: appendEvidence(before.completionEvidence, undefined, {
+        type: 'native_user_command', origin: 'mcp', actor: context.actor,
+        ...context.nativeUserCommand, cardId: before.id,
       }),
     } };
   }

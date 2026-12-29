@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { createHash } from 'node:crypto';
 import matter from 'gray-matter';
+import { validateTransition } from './transition-policy';
 import { v4 as uuidv4 } from 'uuid';
 import { DEFAULT_COLUMNS, parseCatalogTaskLink, PLANNING_VERSION } from './types';
 import { cancelSourceOperationForCardLocked, withSourceOperationLock } from './source-operation';
@@ -228,6 +229,49 @@ export type KanbanCardUpdates = TypedKanbanCardUpdates & Partial<Pick<KanbanCard
 
 export function updateCard(id: string, updates: KanbanCardUpdates, expectedVersion?: number, tasksDir = TASKS_DIR): KanbanCard | { conflict: true; serverCard: KanbanCard } {
   return withSourceOperationLock(tasksDir, () => updateCardRecord(id, updates, expectedVersion, tasksDir));
+}
+
+/** One locked CAS and durable audit receipt, never a second task/receipt store. */
+export function closeNativeCard(input: {
+  cardId: string; project: string; actor: string; userId: string;
+  expectedVersion: number; operationId: string;
+}, tasksDir = TASKS_DIR): {
+  status: 'applied' | 'already_applied'; card: KanbanCard; receipt: PlanningEvidence;
+} {
+  return withSourceOperationLock(tasksDir, () => {
+    const card = findCardById(input.cardId, tasksDir);
+    if (!card || card.project !== input.project) throw new Error('native_card_changed');
+    if (!input.actor || card.owner !== input.actor) throw new Error('native_owner_required');
+    // Operation IDs are caller-scoped across cards, so reusing a key with
+    // another payload conflicts rather than completing an unintended card.
+    const receipts = getAllCards(tasksDir).flatMap(item => (item.completionEvidence ?? [])
+      .filter(e => e.type === 'native_user_command' && e.userId === input.userId && e.operationId === input.operationId));
+    if (receipts.length) {
+      const receipt = receipts[0];
+      if (receipts.length !== 1 || receipt.cardId !== input.cardId
+        || receipt.expectedVersion !== input.expectedVersion || receipt.actor !== input.actor) {
+        throw new Error('native_operation_conflict');
+      }
+      return { status: 'already_applied', card, receipt };
+    }
+    if (card.version !== input.expectedVersion) throw new Error('native_version_conflict');
+    if (card.column === 'done') throw new Error('native_already_done_without_receipt');
+    const command = { userId: input.userId, operationId: input.operationId, expectedVersion: input.expectedVersion };
+    const decision = validateTransition(card, { column: 'done' }, {
+      origin: 'mcp', actor: input.actor, nativeUserCommand: command,
+      ...(input.actor === 'nikita' ? { ownerCompletionAuthorization: {
+        actor: input.actor, evidence: { type: 'native_user_command', ...command },
+      } } : {}),
+    });
+    if (decision.kind !== 'accepted' || decision.patch.column !== 'done'
+      || !decision.patch.completionEvidence?.some(e => e.type === 'native_user_command' && e.operationId === input.operationId)) {
+      throw new Error('native_completion_requires_review');
+    }
+    const result = updateCardRecord(card.id, decision.patch, input.expectedVersion, tasksDir);
+    if ('conflict' in result) throw new Error('native_version_conflict');
+    const receipt = result.completionEvidence!.find(e => e.type === 'native_user_command' && e.operationId === input.operationId)!;
+    return { status: 'applied', card: result, receipt };
+  });
 }
 
 function updateCardRecord(id: string, updates: KanbanCardUpdates, expectedVersion: number | undefined, tasksDir: string): KanbanCard | { conflict: true; serverCard: KanbanCard } {
